@@ -15,8 +15,8 @@
   <link rel="icon" type="image/svg+xml" href="assets/icons/icon.svg">
 
   <!-- Core Stylesheets -->
-  <link rel="stylesheet" href="css/design-system.css?v=22">
-  <link rel="stylesheet" href="css/app.css?v=22">
+  <link rel="stylesheet" href="css/design-system.css?v=23">
+  <link rel="stylesheet" href="css/app.css?v=23">
 
   <!-- Self-Hosted High Performance Vendor Libraries (Zero External CDN Latency) -->
   <script src="vendor/chart.min.js"></script>
@@ -454,33 +454,35 @@
       </div>
 
       <!-- Time & Retention Intelligence Cards -->
-      <div class="card utilization-card" id="utilizationSummaryCard">
-        <div class="recovery-card-header" style="margin-bottom: 8px;">
-          <span class="recovery-title">⏱️ Clinical Time & Peak Slot</span>
-          <span class="geo-badge" id="peakHourBadge">—</span>
+      <div class="card earnings-analysis-card utilization-card" id="utilizationSummaryCard">
+        <div class="earnings-header-row">
+          <span class="earnings-module-title">⏱️ Clinical Time & Peak Slot</span>
+          <span class="earnings-health-badge" id="peakHourBadge">—</span>
         </div>
-        <div class="geo-summary-strip" style="margin-bottom: 0;">
-          <div class="geo-stat-box">
-            <span class="geo-stat-lbl">Documented Hrs</span>
-            <strong class="geo-stat-val" id="totalClinicalHours">0 hrs</strong>
+        <div class="earnings-kpi-grid" style="margin-bottom: 0;">
+          <div class="earnings-kpi-item">
+            <span class="kpi-label">Documented Hrs</span>
+            <strong class="kpi-value" id="totalClinicalHours">0 hrs</strong>
           </div>
-          <div class="geo-stat-box">
-            <span class="geo-stat-lbl">Avg Duration</span>
-            <strong class="geo-stat-val" id="avgSessionDuration">60 min</strong>
+          <div class="earnings-kpi-divider"></div>
+          <div class="earnings-kpi-item">
+            <span class="kpi-label">Avg Duration</span>
+            <strong class="kpi-value" id="avgSessionDuration">60 min</strong>
           </div>
-          <div class="geo-stat-box">
-            <span class="geo-stat-lbl">Rev / Hour</span>
-            <strong class="geo-stat-val" id="revPerHour">₹0</strong>
+          <div class="earnings-kpi-divider"></div>
+          <div class="earnings-kpi-item">
+            <span class="kpi-label">Rev / Hour</span>
+            <strong class="kpi-value" id="revPerHour" style="color:var(--primary);">₹0</strong>
           </div>
         </div>
       </div>
 
-      <details class="card retention-accordion" id="retentionAlertCard" style="padding: 12px 14px;">
-        <summary class="geo-accordion-summary">
+      <details class="card earnings-details-accordion retention-accordion" id="retentionAlertCard" style="padding: 4px 6px;">
+        <summary class="earnings-details-summary">
           <span>🔔 Follow-Up Needed (<span id="inactivePatientCount">0</span> Inactive &gt;21d)</span>
           <span class="summary-arrow">▾</span>
         </summary>
-        <div id="inactivePatientsList" style="margin-top: 10px;"></div>
+        <div id="inactivePatientsList" style="padding: 4px 10px 8px;"></div>
       </details>
 
       <!-- Patient Outreach & Practice Referral (WhatsApp Broadcaster) -->
@@ -716,13 +718,13 @@
   </div>
 
   <!-- Application Modules -->
-  <script src="js/config.js?v=22"></script>
-  <script src="js/auth.js?v=22"></script>
-  <script src="js/db.js?v=22"></script>
-  <script src="js/payments.js?v=22"></script>
-  <script src="js/clinical.js?v=22"></script>
-  <script src="js/ledger.js?v=22"></script>
-  <script src="js/analytics.js?v=22"></script>
-  <script src="js/app.js?v=22"></script>
+  <script src="js/config.js?v=23"></script>
+  <script src="js/auth.js?v=23"></script>
+  <script src="js/db.js?v=23"></script>
+  <script src="js/payments.js?v=23"></script>
+  <script src="js/clinical.js?v=23"></script>
+  <script src="js/ledger.js?v=23"></script>
+  <script src="js/analytics.js?v=23"></script>
+  <script src="js/app.js?v=23"></script>
 </body>
 </html>
