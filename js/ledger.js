@@ -368,7 +368,7 @@ window.PhysioLedger = (function() {
         )
       : sortedVisits;
 
-    const recentLimit = 10 + recentExtraCount;
+    const recentLimit = 5 + recentExtraCount;
     const visibleRecent = filteredVisits.slice(0, recentLimit);
 
     let recentHTML = '';
