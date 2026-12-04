@@ -96,9 +96,14 @@ window.PhysioAnalytics = (function() {
     const agedDebtors = {};
     const locationRevenueMap = {};
     const activePatientSet = new Set();
+    const patientLatestVisitMap = new Map();
+    const hourBuckets = {};
     let totalVisitsCount = 0;
     let documentedSessions = 0;
     let sumPainReliefPct = 0;
+    let totalDurationMinutes = 0;
+    let timedSessionsCount = 0;
+    let timedSessionsRevenue = 0;
     const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
     if (yearFilter !== "All") {
@@ -106,8 +111,16 @@ window.PhysioAnalytics = (function() {
     }
 
     visits.forEach(v => {
-      const d = v.date ? new Date(v.date) : null;
-      if (!d || isNaN(d)) return;
+      const d = PhysioDB.parseLocalDate(v.date);
+      if (!d) return;
+
+      // Track patient latest visit across all time for retention alerts
+      if (v.name) {
+        const prevLatest = patientLatestVisitMap.get(v.name);
+        if (!prevLatest || d.getTime() > prevLatest.dateObj.getTime()) {
+          patientLatestVisitMap.set(v.name, { dateObj: d, visit: v });
+        }
+      }
 
       const rowYear = d.getFullYear().toString();
       if (yearFilter !== "All" && rowYear !== yearFilter) return;
@@ -121,6 +134,25 @@ window.PhysioAnalytics = (function() {
       totalCollected += paid;
       totalVisitsCount++;
       if (v.name) activePatientSet.add(v.name);
+
+      // Track session duration & peak slot from fromTime / toTime
+      if (v.fromTime && typeof v.fromTime === 'string' && v.fromTime.includes(':')) {
+        const [fh, fm] = v.fromTime.split(':').map(n => parseInt(n, 10));
+        if (!isNaN(fh) && !isNaN(fm)) {
+          hourBuckets[fh] = (hourBuckets[fh] || 0) + 1;
+          let durMins = 60;
+          if (v.toTime && typeof v.toTime === 'string' && v.toTime.includes(':')) {
+            const [th, tm] = v.toTime.split(':').map(n => parseInt(n, 10));
+            if (!isNaN(th) && !isNaN(tm)) {
+              const diff = (th * 60 + tm) - (fh * 60 + fm);
+              if (diff > 0 && diff <= 360) durMins = diff;
+            }
+          }
+          totalDurationMinutes += durMins;
+          timedSessionsCount++;
+          timedSessionsRevenue += paid;
+        }
+      }
 
       // Track revenue by practice location
       const loc = (v.location || 'Clinic').trim();
@@ -147,8 +179,18 @@ window.PhysioAnalytics = (function() {
       }
       monthDataMap[mLabel].collected += paid;
 
-      // Channel bifurcation: Online UPI vs Cash
-      if (pType.includes('cash')) {
+      // Channel bifurcation: support split payments[] when present, else scalar paymentType
+      if (Array.isArray(v.payments) && v.payments.length > 0) {
+        v.payments.forEach(p => {
+          const amt = parseFloat(p.amount) || 0;
+          const mode = (p.mode || '').toLowerCase();
+          if (mode.includes('cash')) {
+            monthDataMap[mLabel].cash += amt;
+          } else {
+            monthDataMap[mLabel].online += amt;
+          }
+        });
+      } else if (pType.includes('cash')) {
         monthDataMap[mLabel].cash += paid;
       } else {
         monthDataMap[mLabel].online += paid;
@@ -378,6 +420,82 @@ window.PhysioAnalytics = (function() {
           agedHtml += `</div></div>`;
         });
         agedList.innerHTML = agedHtml;
+      }
+    }
+
+    // Clinical Time & Peak Slot Metrics
+    const totalHoursEl = document.getElementById('totalClinicalHours');
+    const avgDurEl = document.getElementById('avgSessionDuration');
+    const revPerHrEl = document.getElementById('revPerHour');
+    const peakBadgeEl = document.getElementById('peakHourBadge');
+
+    if (totalHoursEl && avgDurEl && revPerHrEl && peakBadgeEl) {
+      if (timedSessionsCount > 0) {
+        const hrs = totalDurationMinutes / 60;
+        const avgDur = Math.round(totalDurationMinutes / timedSessionsCount);
+        const revHr = hrs > 0 ? Math.round(timedSessionsRevenue / hrs) : 0;
+        const peakEntry = Object.entries(hourBuckets).sort((a, b) => b[1] - a[1])[0];
+        const peakH = peakEntry ? parseInt(peakEntry[0], 10) : null;
+        const peakStr = peakH !== null && window.PhysioLedger?.formatCompactTime
+          ? `Peak: ${window.PhysioLedger.formatCompactTime(`${String(peakH).padStart(2, '0')}:00`)}`
+          : 'Active';
+
+        totalHoursEl.innerText = `${hrs.toFixed(1)} hrs`;
+        avgDurEl.innerText = `${avgDur} min`;
+        revPerHrEl.innerText = `₹${revHr.toLocaleString('en-IN')}`;
+        peakBadgeEl.innerText = peakStr;
+      } else {
+        totalHoursEl.innerText = '0 hrs';
+        avgDurEl.innerText = '60 min';
+        revPerHrEl.innerText = '₹0';
+        peakBadgeEl.innerText = 'No Timed Logs';
+      }
+    }
+
+    // Patient Retention Alerts (>21 days since last visit & no upcoming appointment)
+    const inactiveListEl = document.getElementById('inactivePatientsList');
+    const inactiveCountEl = document.getElementById('inactivePatientCount');
+    if (inactiveListEl && inactiveCountEl) {
+      const todayMs = new Date().setHours(0, 0, 0, 0);
+      const dayMs = 86400000;
+      const phones = PhysioDB.getPatientPhones();
+      const esc = PhysioDB.escapeHTML;
+      const inactive = [];
+
+      patientLatestVisitMap.forEach((info, patName) => {
+        const daysSince = Math.floor((todayMs - info.dateObj.getTime()) / dayMs);
+        const nextApptDate = info.visit.nextAppt ? PhysioDB.parseLocalDate(info.visit.nextAppt) : null;
+        const hasFutureAppt = nextApptDate && nextApptDate.getTime() >= todayMs;
+        if (daysSince >= 21 && daysSince <= 180 && !hasFutureAppt) {
+          inactive.push({ name: patName, daysSince, lastDate: info.dateObj, phone: phones[PhysioDB.sanitizeName(patName)] || '' });
+        }
+      });
+
+      inactive.sort((a, b) => a.daysSince - b.daysSince);
+      inactiveCountEl.innerText = String(inactive.length);
+
+      if (inactive.length === 0) {
+        inactiveListEl.innerHTML = '<p style="color:var(--text-muted); font-size:13px; margin:0;">All recent patients have active follow-ups!</p>';
+      } else {
+        let retHtml = '';
+        inactive.slice(0, 12).forEach(p => {
+          const cleanPhone = (p.phone || '').replace(/\D/g, '');
+          const waNum = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+          const waText = encodeURIComponent(`Hello ${p.name}, checking in from ${PhysioConfig.CLINIC_NAME}. Hope you are feeling well! Let us know if you'd like to schedule a follow-up physiotherapy session.`);
+          const waHref = waNum ? `https://wa.me/${waNum}?text=${waText}` : `https://wa.me/?text=${waText}`;
+          retHtml += `
+          <div class="inactive-patient-row">
+            <div style="min-width:0; flex:1;">
+              <div style="font-weight:700; font-size:13.5px; color:var(--text-main); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(p.name)}</div>
+              <div style="font-size:11.5px; color:var(--text-muted);">Last seen ${p.daysSince} days ago</div>
+            </div>
+            <a href="${waHref}" target="_blank" class="upcoming-wa-badge" style="text-decoration:none;">
+              ${PhysioPayments.getWhatsAppIconSVG(12)}
+              <span>Check In</span>
+            </a>
+          </div>`;
+        });
+        inactiveListEl.innerHTML = retHtml;
       }
     }
 

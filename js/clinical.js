@@ -55,11 +55,16 @@ window.PhysioClinical = (function() {
     updatePainDelta();
   }
 
-  function togglePainDirectPrompt(prefix) {
+  async function togglePainDirectPrompt(prefix) {
     const input = document.getElementById(prefix);
     if (!input) return;
     const isBefore = prefix === 'painBefore';
-    const choice = prompt(`Enter Pain Score (0 to 10) ${isBefore ? 'BEFORE' : 'AFTER'} session (or leave blank to clear):`, input.value || '');
+    const choice = await PhysioApp.showPrompt(
+      `Enter Pain Score (0 to 10) ${isBefore ? 'BEFORE' : 'AFTER'} session (leave blank to clear):`,
+      input.value || '',
+      isBefore ? 'Pain Score (Before)' : 'Pain Score (After)',
+      { inputType: 'number', placeholder: '0 - 10', confirmText: 'Apply' }
+    );
     if (choice === null) return;
     const clean = choice.trim();
     if (clean === '') {
@@ -196,6 +201,59 @@ window.PhysioClinical = (function() {
     }
   }
 
+  function timeToMinutes(t) {
+    if (!t || typeof t !== 'string') return null;
+    const parts = t.trim().split(':');
+    if (parts.length < 2) return null;
+    const h = parseInt(parts[0], 10);
+    const m = parseInt(parts[1], 10);
+    if (isNaN(h) || isNaN(m)) return null;
+    return h * 60 + m;
+  }
+
+  // Non-blocking schedule conflict guard for selected Date + From/To Time
+  function checkTimeConflict() {
+    const banner = document.getElementById('timeConflictBanner');
+    if (!banner) return;
+
+    const dateVal = (document.getElementById('date')?.value || '').trim();
+    const fromVal = (document.getElementById('fromTime')?.value || '').trim();
+    const toVal = (document.getElementById('toTime')?.value || '').trim();
+
+    if (!dateVal || !fromVal) {
+      banner.style.display = 'none';
+      return;
+    }
+
+    const startA = timeToMinutes(fromVal);
+    const endA = toVal ? timeToMinutes(toVal) : (startA !== null ? startA + 60 : null);
+    if (startA === null || endA === null) {
+      banner.style.display = 'none';
+      return;
+    }
+
+    const visits = PhysioDB.getVisits();
+    const conflict = visits.find(v => {
+      if (!v || v.date !== dateVal || !v.fromTime) return false;
+      if (editingVisitId !== null && Number(v.id) === Number(editingVisitId)) return false;
+      const startB = timeToMinutes(v.fromTime);
+      const endB = v.toTime ? timeToMinutes(v.toTime) : (startB !== null ? startB + 60 : null);
+      if (startB === null || endB === null) return false;
+      return startA < endB && endA > startB;
+    });
+
+    if (conflict) {
+      const fmt = window.PhysioLedger?.formatCompactTime;
+      const cFrom = fmt ? fmt(conflict.fromTime) : conflict.fromTime;
+      const cTo = conflict.toTime ? (fmt ? fmt(conflict.toTime) : conflict.toTime) : '';
+      const slotStr = cTo ? `${cFrom} – ${cTo}` : cFrom;
+      banner.innerText = `⚠️ Time overlaps with ${conflict.name} (${slotStr})`;
+      banner.style.display = 'block';
+    } else {
+      banner.style.display = 'none';
+    }
+  }
+
   // Auto-populate To Time to 1 hour after From Time (Dr. Anjali can still override)
   function handleFromTimeChange() {
     const fromEl = document.getElementById('fromTime');
@@ -203,7 +261,10 @@ window.PhysioClinical = (function() {
     if (!fromEl || !toEl) return;
 
     const val = fromEl.value; // "HH:MM"
-    if (!val) return;
+    if (!val) {
+      checkTimeConflict();
+      return;
+    }
 
     const parts = val.split(':');
     if (parts.length < 2) return;
@@ -214,6 +275,7 @@ window.PhysioClinical = (function() {
 
     const nextH = (h + 1) % 24;
     toEl.value = `${String(nextH).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    checkTimeConflict();
   }
 
   // Hydrate Tab 1 with existing session data for editing
@@ -318,6 +380,9 @@ window.PhysioClinical = (function() {
 
     const banner = document.getElementById('editModeBanner');
     if (banner) banner.style.display = 'none';
+
+    const conflictBanner = document.getElementById('timeConflictBanner');
+    if (conflictBanner) conflictBanner.style.display = 'none';
 
     const submitBtn = document.getElementById('submitBtn');
     if (submitBtn) {
@@ -455,33 +520,37 @@ window.PhysioClinical = (function() {
       return;
     }
 
-    patientVisits.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    patientVisits.sort((a, b) => (PhysioDB.parseLocalDate(b.date)?.getTime() || 0) - (PhysioDB.parseLocalDate(a.date)?.getTime() || 0));
 
+    const esc = PhysioDB.escapeHTML;
     let html = '';
     patientVisits.forEach(v => {
-      const d = v.date ? new Date(v.date) : null;
-      const displayDate = d && !isNaN(d) ? d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : "No Date";
+      const d = PhysioDB.parseLocalDate(v.date);
+      const displayDate = d ? d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : "No Date";
       const timeStr = v.fromTime && window.PhysioLedger && window.PhysioLedger.formatCompactTime ? `, ${window.PhysioLedger.formatCompactTime(v.fromTime)}` : '';
       const displayDateWithTime = `${displayDate}${timeStr}`;
       
       html += `
       <div class="card" style="border-left: 4px solid var(--primary); padding:16px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom: 10px;">
           <span style="font-weight:700; color:var(--primary); font-size:15px;">${displayDateWithTime}</span>
-          <span class="badge badge-success">${v.sessionType || "Session"}</span>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <span class="badge badge-success">${esc(v.sessionType || "Session")}</span>
+            <button type="button" class="btn-card-action btn-card-edit" onclick="PhysioClinical.startEditVisit(${Number(v.id)})" title="Edit Session">✏️</button>
+          </div>
         </div>
         <div style="background: var(--bg-input); padding: 10px 14px; border-radius: var(--radius-sm); margin-bottom: 10px; display:flex; justify-content:space-around; align-items:center; text-align:center;">
           <div>
             <div style="font-size:10px; color:var(--text-muted); font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">Before</div>
-            <strong style="font-size:18px; color:var(--danger);">${v.painBefore != null ? v.painBefore : "-"}</strong>
+            <strong style="font-size:18px; color:var(--danger);">${v.painBefore != null ? esc(v.painBefore) : "-"}</strong>
           </div>
           <div style="color:var(--text-muted); font-size:18px;">→</div>
           <div>
             <div style="font-size:10px; color:var(--text-muted); font-weight:700; text-transform:uppercase; letter-spacing:0.04em;">After</div>
-            <strong style="font-size:18px; color:var(--success);">${v.painAfter != null ? v.painAfter : "-"}</strong>
+            <strong style="font-size:18px; color:var(--success);">${v.painAfter != null ? esc(v.painAfter) : "-"}</strong>
           </div>
         </div>
-        ${v.notes ? `<p style="margin: 0; font-size: 13.5px; line-height:1.5; color:var(--text-main);"><strong>Notes:</strong> ${v.notes}</p>` : `<span style="font-size:12px; color:var(--text-muted);">No additional notes.</span>`}
+        ${v.notes ? `<p style="margin: 0; font-size: 13.5px; line-height:1.5; color:var(--text-main);"><strong>Notes:</strong> ${esc(v.notes)}</p>` : `<span style="font-size:12px; color:var(--text-muted);">No additional notes.</span>`}
       </div>`;
     });
 
@@ -525,6 +594,7 @@ window.PhysioClinical = (function() {
     renderQuickPatientsBar,
     quickSelectPatient,
     handleFromTimeChange,
+    checkTimeConflict,
     startEditVisit,
     cancelEditMode,
     getEditingVisitId: () => editingVisitId,

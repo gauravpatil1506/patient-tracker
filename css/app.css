@@ -2351,3 +2351,112 @@ textarea#notes {
   font-size: 13px !important;
   font-weight: 700 !important;
 }
+
+/* ========================================================
+   ENTERPRISE V22: CONFLICT GUARD, SEARCH, DIALOGS, PRINT
+   ======================================================== */
+.time-conflict-banner {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-left: 4px solid #f59e0b;
+  color: #b45309;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  margin-bottom: 9px;
+}
+
+body.dark-mode .time-conflict-banner {
+  color: #fbbf24;
+}
+
+.recent-search-wrap {
+  margin-bottom: 10px;
+}
+
+.recent-search-input {
+  height: 38px !important;
+  font-size: 13.5px;
+  padding: 8px 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+/* Custom In-App Confirmation / Prompt Modal */
+.app-dialog-card {
+  max-width: 360px;
+  text-align: left;
+  padding: 20px;
+}
+
+.app-dialog-title {
+  margin: 0 0 8px 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.app-dialog-message {
+  margin: 0 0 14px 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text-main);
+}
+
+.app-dialog-input {
+  height: 42px;
+  font-size: 15px;
+}
+
+.app-dialog-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+/* Tab 5 Retention & Utilization Cards */
+.utilization-card {
+  margin-top: 14px;
+  padding: 13px 14px;
+}
+
+.retention-accordion {
+  margin-top: 12px;
+}
+
+.inactive-patient-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.inactive-patient-row:first-child {
+  border-top: none;
+  padding-top: 2px;
+}
+
+/* Clean Print / PDF Invoice Mode */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    padding: 0 !important;
+  }
+  .print-receipt-btn,
+  .invoice-pay-btn,
+  .upi-app-selector-title,
+  .upi-app-buttons-grid,
+  .vpa-copy-card,
+  .toast-container {
+    display: none !important;
+  }
+  .invoice-card {
+    box-shadow: none !important;
+    border: 1px solid #d1d5db !important;
+  }
+}

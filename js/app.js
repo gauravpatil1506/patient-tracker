@@ -8,8 +8,11 @@ window.PhysioApp = (function() {
   let globalPatients = [];
   let isWorkspaceInitialized = false;
   let currentPinStr = '';
-  let failedPinAttempts = 0;
-  let lockUntilTimestamp = 0;
+  const PIN_ATTEMPTS_KEY = 'physio_pin_attempts';
+  const PIN_LOCK_UNTIL_KEY = 'physio_pin_lock_until';
+  let failedPinAttempts = parseInt(localStorage.getItem(PIN_ATTEMPTS_KEY) || '0', 10) || 0;
+  let lockUntilTimestamp = parseInt(localStorage.getItem(PIN_LOCK_UNTIL_KEY) || '0', 10) || 0;
+  let dialogResolver = null;
 
   // Bootstrapping
   async function init() {
@@ -220,16 +223,21 @@ window.PhysioApp = (function() {
     try {
       await PhysioAuth.login(pin);
       failedPinAttempts = 0;
+      lockUntilTimestamp = 0;
+      localStorage.removeItem(PIN_ATTEMPTS_KEY);
+      localStorage.removeItem(PIN_LOCK_UNTIL_KEY);
       showToast('✓ Welcome, Dr. Anjali!', 'success');
       await launchDoctorWorkspace();
     } catch (err) {
       failedPinAttempts++;
+      localStorage.setItem(PIN_ATTEMPTS_KEY, String(failedPinAttempts));
       if (card) {
         card.classList.add('shake');
         setTimeout(() => card.classList.remove('shake'), 400);
       }
       if (failedPinAttempts >= 5) {
-        lockUntilTimestamp = Date.now() + 30000; // 30 second cooldown
+        lockUntilTimestamp = Date.now() + 30000; // 30 second persistent cooldown
+        localStorage.setItem(PIN_LOCK_UNTIL_KEY, String(lockUntilTimestamp));
         if (msg) {
           msg.innerText = 'Too many incorrect attempts. Keypad locked for 30s.';
           msg.style.color = 'var(--danger)';
@@ -244,23 +252,92 @@ window.PhysioApp = (function() {
     }
   }
 
+  // Reusable In-App Confirm / Prompt Dialog Engine
+  function openAppDialog(options) {
+    const modal = document.getElementById('appDialogModal');
+    if (!modal) return Promise.resolve(null);
+
+    const titleEl = document.getElementById('appDialogTitle');
+    const msgEl = document.getElementById('appDialogMessage');
+    const inputWrap = document.getElementById('appDialogInputWrap');
+    const inputEl = document.getElementById('appDialogInput');
+    const confirmBtn = document.getElementById('appDialogConfirmBtn');
+    const cancelBtn = document.getElementById('appDialogCancelBtn');
+
+    titleEl.innerText = options.title || 'Confirm';
+    msgEl.innerText = options.message || '';
+    confirmBtn.innerText = options.confirmText || 'Confirm';
+    cancelBtn.innerText = options.cancelText || 'Cancel';
+
+    if (options.danger) {
+      confirmBtn.style.background = 'var(--danger)';
+    } else {
+      confirmBtn.style.background = 'var(--primary)';
+    }
+
+    if (options.isPrompt) {
+      inputWrap.style.display = 'block';
+      inputEl.type = options.inputType || 'text';
+      inputEl.placeholder = options.placeholder || '';
+      inputEl.value = options.defaultValue !== undefined ? options.defaultValue : '';
+      if (options.maxLength) inputEl.maxLength = options.maxLength;
+      else inputEl.removeAttribute('maxlength');
+      setTimeout(() => inputEl.focus(), 120);
+    } else {
+      inputWrap.style.display = 'none';
+    }
+
+    modal.classList.add('active');
+    return new Promise(resolve => {
+      dialogResolver = { resolve, isPrompt: !!options.isPrompt };
+    });
+  }
+
+  function closeAppDialog(result) {
+    const modal = document.getElementById('appDialogModal');
+    if (modal) modal.classList.remove('active');
+    if (dialogResolver) {
+      const { resolve } = dialogResolver;
+      dialogResolver = null;
+      resolve(result);
+    }
+  }
+
+  function confirmAppDialog() {
+    if (!dialogResolver) return closeAppDialog(null);
+    if (dialogResolver.isPrompt) {
+      const val = document.getElementById('appDialogInput')?.value ?? '';
+      closeAppDialog(val);
+    } else {
+      closeAppDialog(true);
+    }
+  }
+
+  function showConfirm(message, title = 'Confirm Action', options = {}) {
+    return openAppDialog({ title, message, isPrompt: false, ...options });
+  }
+
+  function showPrompt(message, defaultValue = '', title = 'Enter Value', options = {}) {
+    return openAppDialog({ title, message, defaultValue, isPrompt: true, ...options });
+  }
+
   async function promptChangePin() {
     closeSettingsModal();
-    const oldPin = prompt("Enter your CURRENT 4-digit PIN:");
+    const oldPin = await showPrompt("Enter your CURRENT 4-digit PIN:", "", "Verify Current PIN", { inputType: 'password', maxLength: 4, placeholder: '••••', confirmText: 'Next' });
     if (oldPin === null) return;
     if (!/^\d{4}$/.test(oldPin.trim())) {
       showToast("Current PIN must be 4 digits", "error");
       return;
     }
 
-    const newPin = prompt("Enter your NEW 4-digit PIN:");
+    const newPin = await showPrompt("Enter your NEW 4-digit PIN:", "", "Set New PIN", { inputType: 'password', maxLength: 4, placeholder: '••••', confirmText: 'Next' });
     if (newPin === null) return;
     if (!/^\d{4}$/.test(newPin.trim())) {
       showToast("New PIN must be exactly 4 digits", "error");
       return;
     }
 
-    const confirmPin = prompt("Confirm your NEW 4-digit PIN:");
+    const confirmPin = await showPrompt("Confirm your NEW 4-digit PIN:", "", "Confirm New PIN", { inputType: 'password', maxLength: 4, placeholder: '••••', confirmText: 'Update PIN' });
     if (confirmPin === null) return;
     if (newPin.trim() !== confirmPin.trim()) {
       showToast("New PINs did not match", "error");
@@ -764,7 +841,8 @@ window.PhysioApp = (function() {
       return;
     }
 
-    const patientName = payload.name;
+    const esc = PhysioDB.escapeHTML;
+    const patientName = esc(payload.name);
     let totalDue = payload.totalAmount || 0;
     let sessions = payload.sessions || [];
 
@@ -806,7 +884,7 @@ window.PhysioApp = (function() {
     sessions.forEach(item => {
       itemsHtml += `
       <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px dashed var(--border-subtle); font-size:14px;">
-        <span style="color:var(--text-main); font-weight:500;">${item.d || 'Physiotherapy Session'}</span>
+        <span style="color:var(--text-main); font-weight:500;">${esc(item.d || 'Physiotherapy Session')}</span>
         <strong style="color:var(--text-main);">${PhysioPayments.formatINR(item.a)}</strong>
       </div>`;
     });
@@ -872,6 +950,10 @@ window.PhysioApp = (function() {
         <div id="patientQrCanvasContainer" class="invoice-qr-canvas"></div>
       </div>
 
+      <button type="button" class="btn-main btn-secondary print-receipt-btn" style="margin-top:12px; padding:10px; font-size:13px;" onclick="window.print()">
+        🖨️ Print / Save PDF Invoice
+      </button>
+
       <div class="invoice-security-footer">
         🔒 NPCI Compliant • Direct Account-to-Account Bank Transfer
       </div>
@@ -920,7 +1002,11 @@ window.PhysioApp = (function() {
     handleKeypadPress,
     handlePinInput,
     focusPinInput,
-    promptChangePin
+    promptChangePin,
+    showConfirm,
+    showPrompt,
+    closeAppDialog,
+    confirmAppDialog
   };
 })();
 

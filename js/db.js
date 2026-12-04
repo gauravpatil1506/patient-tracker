@@ -57,6 +57,83 @@ window.PhysioDB = (function() {
     return rawName.toString().trim().replace(/\s+/g, ' ').toLowerCase().replace(/\b\w/g, s => s.toUpperCase());
   }
 
+  function escapeHTML(str) {
+    if (str === null || str === undefined) return "";
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  // Timezone-safe YYYY-MM-DD local date parser (prevents UTC midnight off-by-one bugs)
+  function parseLocalDate(dateStr) {
+    if (!dateStr) return null;
+    if (dateStr instanceof Date) return isNaN(dateStr) ? null : dateStr;
+    const m = String(dateStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) {
+      return new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+    }
+    const d = new Date(dateStr);
+    return isNaN(d) ? null : d;
+  }
+
+  function getLocalTodayISO() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  // Collision-proof numeric visit ID (safe integer, preserves chronological ordering)
+  function generateUniqueVisitId() {
+    return Date.now() * 100 + Math.floor(Math.random() * 100);
+  }
+
+  function toFirestoreValue(v) {
+    if (v === null || v === undefined) return null;
+    if (typeof v === 'number') {
+      return Number.isInteger(v) ? { integerValue: v.toString() } : { doubleValue: v };
+    }
+    if (typeof v === 'boolean') {
+      return { booleanValue: v };
+    }
+    if (Array.isArray(v)) {
+      return { arrayValue: { values: v.map(toFirestoreValue).filter(Boolean) } };
+    }
+    if (typeof v === 'object') {
+      const fields = {};
+      for (const [ck, cv] of Object.entries(v)) {
+        const fv = toFirestoreValue(cv);
+        if (fv) fields[ck] = fv;
+      }
+      return { mapValue: { fields } };
+    }
+    return { stringValue: v.toString() };
+  }
+
+  function fromFirestoreValue(field) {
+    if (!field) return null;
+    if (field.stringValue !== undefined) return field.stringValue;
+    if (field.integerValue !== undefined) return parseInt(field.integerValue, 10);
+    if (field.doubleValue !== undefined) return parseFloat(field.doubleValue);
+    if (field.booleanValue !== undefined) return field.booleanValue;
+    if (field.timestampValue !== undefined) return field.timestampValue;
+    if (field.arrayValue && Array.isArray(field.arrayValue.values)) {
+      return field.arrayValue.values.map(fromFirestoreValue).filter(v => v !== null);
+    }
+    if (field.mapValue && field.mapValue.fields) {
+      const obj = {};
+      for (const [k, v] of Object.entries(field.mapValue.fields)) {
+        obj[k] = fromFirestoreValue(v);
+      }
+      return obj;
+    }
+    return null;
+  }
+
   function parseSheetRow(row, rowIndex) {
     if (!row || !row[1] || !row[2]) return null;
     return {
@@ -168,15 +245,8 @@ window.PhysioDB = (function() {
     const visitId = parseInt(match[1], 10);
     const f = doc.fields || {};
 
-    const extract = (field) => {
-      if (!field) return null;
-      if (field.stringValue !== undefined) return field.stringValue;
-      if (field.integerValue !== undefined) return parseInt(field.integerValue, 10);
-      if (field.doubleValue !== undefined) return parseFloat(field.doubleValue);
-      if (field.booleanValue !== undefined) return field.booleanValue;
-      if (field.timestampValue !== undefined) return field.timestampValue;
-      return null;
-    };
+    const extract = fromFirestoreValue;
+    const rawPayments = f.payments ? extract(f.payments) : null;
 
     return {
       id: visitId,
@@ -189,12 +259,14 @@ window.PhysioDB = (function() {
       paymentType: extract(f.paymentType) || "Pending",
       amountPaid: Number(extract(f.amountPaid)) || 0,
       totalFee: Number(extract(f.totalFee)) || 0,
+      payments: Array.isArray(rawPayments) ? rawPayments : [],
       painBefore: f.painBefore ? extract(f.painBefore) : null,
       painAfter: f.painAfter ? extract(f.painAfter) : null,
       sessionType: extract(f.sessionType) || "Regular",
       nextAppt: extract(f.nextAppt) || "",
       notes: extract(f.notes) || "",
       month: extract(f.month) || "",
+      updatedAt: extract(f.updatedAt) || "",
       sheetRowIndex: visitId + 1,
       synced: true
     };
@@ -251,12 +323,14 @@ window.PhysioDB = (function() {
         paymentType: data.paymentType || "Pending",
         amountPaid: Number(data.amountPaid) || 0,
         totalFee: Number(data.totalFee) || 0,
+        payments: Array.isArray(data.payments) ? data.payments : [],
         painBefore: data.painBefore !== "" && data.painBefore != null ? parseInt(data.painBefore, 10) : null,
         painAfter: data.painAfter !== "" && data.painAfter != null ? parseInt(data.painAfter, 10) : null,
         sessionType: data.sessionType || "Regular",
         nextAppt: data.nextAppt || "",
         notes: data.notes || "",
         month: data.month || "",
+        updatedAt: data.updatedAt || "",
         sheetRowIndex: visitId + 1,
         synced: true
       });
@@ -312,72 +386,117 @@ window.PhysioDB = (function() {
   // Automatic Outbox Push:
   // Detects any visits in local IndexedDB that were created or modified offline on THIS device
   // (strictly where synced === false) and pushes them to Firestore before cache clearance.
+  // Returns true only when all unsynced items succeed (protects against wiping unsynced data).
   async function pushUnsyncedVisitsToFirestore() {
-    if (!navigator.onLine) return;
+    if (!navigator.onLine) return false;
     try {
       const localVisits = await getAllVisits();
-      if (!localVisits || localVisits.length === 0) return;
+      if (!localVisits || localVisits.length === 0) return true;
 
       const unsyncedVisits = localVisits.filter(v => v && v.synced === false);
-      if (unsyncedVisits.length === 0) return;
+      if (unsyncedVisits.length === 0) return true;
 
       console.log(`Found ${unsyncedVisits.length} queued offline visit(s) to push to Firestore...`);
 
       const cfg = getFirebaseConfig();
-      if (!cfg || !cfg.projectId) return;
+      if (!cfg || !cfg.projectId) return false;
 
-      // Fetch existing remote IDs to prevent any ID collision
+      // Fetch existing remote IDs to prevent any ID collision for newly created offline records
       const restDocs = await fetchVisitsFromFirestoreREST();
       const existingRemoteIds = new Set();
-      let maxRemoteId = 0;
       if (restDocs && Array.isArray(restDocs)) {
         restDocs.forEach(d => {
           const docId = d.name ? d.name.split('/').pop() : "";
           const match = docId.match(/^visit_(\d+)$/);
           if (match) {
-            const numId = parseInt(match[1], 10);
-            existingRemoteIds.add(numId);
-            if (numId > maxRemoteId) maxRemoteId = numId;
+            existingRemoteIds.add(parseInt(match[1], 10));
           }
         });
       }
 
+      let allSucceeded = true;
       for (const v of unsyncedVisits) {
         if (!v || !v.name) continue;
         let vId = Number(v.id) || 0;
-        // If local offline ID already exists in remote, allocate next available unique ID
-        if (vId === 0 || existingRemoteIds.has(vId)) {
-          maxRemoteId++;
-          vId = maxRemoteId;
+        // Only reallocate ID if this is a brand-new offline creation whose ID collides remotely
+        if (vId === 0 || (v.isNewOffline === true && existingRemoteIds.has(vId))) {
+          vId = generateUniqueVisitId();
           v.id = vId;
           v.sheetRowIndex = vId + 1;
-          existingRemoteIds.add(vId);
         }
+        existingRemoteIds.add(vId);
         const docId = `visit_${vId}`;
-        await dispatchFirestoreRestWrite(docId, v, vId);
-        v.synced = true;
+        const payloadToPush = { ...v };
+        delete payloadToPush.isNewOffline;
+        const ok = await dispatchFirestoreRestWrite(docId, payloadToPush, vId);
+        if (ok) {
+          v.synced = true;
+          delete v.isNewOffline;
+        } else {
+          allSucceeded = false;
+        }
       }
-      console.log("All queued offline visits successfully pushed to Firestore.");
+      if (allSucceeded) {
+        console.log("All queued offline visits successfully pushed to Firestore.");
+      }
+      return allSucceeded;
     } catch (e) {
       console.warn("Outbox push notice:", e);
+      return false;
+    }
+  }
+
+  // Sync patient phone numbers from GP_PT_patients collection across devices
+  async function fetchPatientPhonesFromCloud() {
+    try {
+      const cfg = getFirebaseConfig();
+      if (!cfg || !cfg.projectId) return;
+      const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/${FIRESTORE_COL_PATIENTS}?pageSize=300`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data || !Array.isArray(data.documents)) return;
+
+      const localPhones = getPatientPhones();
+      let changed = false;
+      data.documents.forEach(doc => {
+        const f = doc.fields || {};
+        const name = sanitizeName(fromFirestoreValue(f.name) || "");
+        const phone = (fromFirestoreValue(f.phone) || "").toString().trim();
+        if (name && phone && localPhones[name] !== phone) {
+          localPhones[name] = phone;
+          changed = true;
+        }
+      });
+      if (changed) {
+        localStorage.setItem(PhysioConfig.STORAGE_KEYS.CUSTOM_PHONE_MAP, JSON.stringify(localPhones));
+      }
+    } catch (e) {
+      console.warn("Cloud patient phones fetch notice:", e);
     }
   }
 
   // Full Rehydration Sync Engine:
-  // 1. Pushes any pending un-synced entries from this device to Firestore first (zero data loss)
+  // 1. Pushes any pending un-synced entries from this device to Firestore first (aborts if push fails!)
   // 2. Fetches fresh authoritative records directly from Firestore REST
   // 3. Atomically clears local IndexedDB cache (reconciles all external deletions & duplicates)
   // 4. Populates local IndexedDB & memory with fresh authoritative records
-  // 5. Notifies UI to re-render all tabs with pristine cloud data
+  // 5. Syncs patient phone directory and keeps real-time listener active
   async function rehydrateFromCloud(onStatusChange) {
     if (!navigator.onLine) return inMemoryVisits.length;
     if (onStatusChange) onStatusChange("syncing");
 
     // Step 1: Push any local un-synced visits first so no offline work is ever lost
-    await pushUnsyncedVisitsToFirestore();
+    const outboxClean = await pushUnsyncedVisitsToFirestore();
+    if (!outboxClean) {
+      throw new Error("Could not flush all offline changes to cloud; preserving local cache.");
+    }
 
     // Step 2: Fetch authoritative dataset from Firestore via fast HTTPS REST
-    const restDocs = await fetchVisitsFromFirestoreREST();
+    const [restDocs] = await Promise.all([
+      fetchVisitsFromFirestoreREST(),
+      fetchPatientPhonesFromCloud()
+    ]);
     if (!restDocs || !Array.isArray(restDocs)) {
       throw new Error("Could not fetch documents from Firestore");
     }
@@ -432,18 +551,13 @@ window.PhysioDB = (function() {
   async function dispatchFirestoreRestWrite(docId, record, newId) {
     try {
       const cfg = getFirebaseConfig();
-      if (!cfg || !cfg.projectId) return;
+      if (!cfg || !cfg.projectId) return false;
       const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/${FIRESTORE_COL_VISITS}/${docId}`;
       const fields = {};
       for (const [k, v] of Object.entries(record)) {
-        if (v === null || v === undefined) continue;
-        if (typeof v === 'number') {
-          fields[k] = Number.isInteger(v) ? { integerValue: v.toString() } : { doubleValue: v };
-        } else if (typeof v === 'boolean') {
-          fields[k] = { booleanValue: v };
-        } else {
-          fields[k] = { stringValue: v.toString() };
-        }
+        if (k === 'isNewOffline') continue;
+        const fv = toFirestoreValue(v);
+        if (fv) fields[k] = fv;
       }
       const res = await fetch(url, {
         method: 'PATCH',
@@ -452,9 +566,12 @@ window.PhysioDB = (function() {
       });
       if (res.ok) {
         markSynced(newId);
+        return true;
       }
+      return false;
     } catch (e) {
       console.warn("Firestore REST write notice:", e);
+      return false;
     }
   }
 
@@ -670,10 +787,17 @@ window.PhysioDB = (function() {
     });
   }
 
-  // Add new visit with global ID uniqueness
+  // Add new visit with collision-proof global ID uniqueness
   async function addVisit(visitData) {
-    const maxId = inMemoryVisits.reduce((max, v) => Math.max(max, Number(v.id) || 0), 0);
-    const newId = maxId + 1;
+    const newId = generateUniqueVisitId();
+    const feeVal = parseFloat(visitData.totalFee) || 0;
+    const paidVal = parseFloat(visitData.amountPaid) || 0;
+    const pType = visitData.paymentType || "Pending";
+    const initialPayments = paidVal > 0 ? [{
+      date: visitData.date || getLocalTodayISO(),
+      amount: paidVal,
+      mode: pType
+    }] : [];
 
     const cleanRecord = {
       id: newId,
@@ -686,13 +810,15 @@ window.PhysioDB = (function() {
       sessionType: (visitData.sessionType || "Regular").trim(),
       painBefore: visitData.painBefore !== "" && visitData.painBefore != null ? parseInt(visitData.painBefore, 10) : null,
       painAfter: visitData.painAfter !== "" && visitData.painAfter != null ? parseInt(visitData.painAfter, 10) : null,
-      totalFee: parseFloat(visitData.totalFee) || 0,
-      amountPaid: parseFloat(visitData.amountPaid) || 0,
-      paymentType: visitData.paymentType || "Pending",
+      totalFee: feeVal,
+      amountPaid: paidVal,
+      paymentType: pType,
+      payments: initialPayments,
       nextAppt: visitData.nextAppt || "",
       notes: (visitData.notes || "").trim(),
       month: visitData.month || "",
       sheetRowIndex: newId + 1,
+      isNewOffline: true,
       synced: false
     };
 
@@ -712,15 +838,19 @@ window.PhysioDB = (function() {
 
     // 2. Dispatch to Active Cloud Backend (Dual SDK + REST write)
     const docId = `visit_${newId}`;
+    const cloudRecord = { ...cleanRecord };
+    delete cloudRecord.isNewOffline;
+
     if (firestoreDb) {
-      firestoreDb.collection(FIRESTORE_COL_VISITS).doc(docId).set(cleanRecord).then(() => {
+      firestoreDb.collection(FIRESTORE_COL_VISITS).doc(docId).set(cloudRecord).then(() => {
+        delete cleanRecord.isNewOffline;
         markSynced(newId);
       }).catch(err => {
         console.warn("Firestore SDK write notice, dispatching REST write:", err);
-        dispatchFirestoreRestWrite(docId, cleanRecord, newId);
+        dispatchFirestoreRestWrite(docId, cloudRecord, newId);
       });
     } else {
-      dispatchFirestoreRestWrite(docId, cleanRecord, newId);
+      dispatchFirestoreRestWrite(docId, cloudRecord, newId);
     }
 
     // Always mirror to Google Sheet for dual redundancy
@@ -827,13 +957,42 @@ window.PhysioDB = (function() {
     return updatedRecord;
   }
 
-  // Update payment status
+  // Update payment status (supports split payment audit trail + REST fallback)
   async function updatePayment(visitId, paymentMethod, fullAmount) {
     const visit = inMemoryVisits.find(v => v.id === visitId);
     if (!visit) return false;
 
-    visit.amountPaid = fullAmount;
+    const prevPaid = parseFloat(visit.amountPaid) || 0;
+    const prevMode = visit.paymentType || 'Cash';
+    const newTotalPaid = parseFloat(fullAmount) || 0;
+    const delta = Math.max(0, newTotalPaid - prevPaid);
+
+    let paymentsArr = Array.isArray(visit.payments) ? [...visit.payments] : [];
+    if (paymentsArr.length === 0 && prevPaid > 0) {
+      paymentsArr.push({
+        date: visit.date || getLocalTodayISO(),
+        amount: prevPaid,
+        mode: prevMode
+      });
+    }
+    if (delta > 0) {
+      paymentsArr.push({
+        date: getLocalTodayISO(),
+        amount: delta,
+        mode: paymentMethod
+      });
+    } else if (paymentsArr.length === 0 && newTotalPaid > 0) {
+      paymentsArr.push({
+        date: getLocalTodayISO(),
+        amount: newTotalPaid,
+        mode: paymentMethod
+      });
+    }
+
+    visit.amountPaid = newTotalPaid;
     visit.paymentType = paymentMethod;
+    visit.payments = paymentsArr;
+    visit.updatedAt = new Date().toISOString();
     visit.synced = false;
 
     const db = await openDatabase();
@@ -842,20 +1001,27 @@ window.PhysioDB = (function() {
     await new Promise(res => { tx.oncomplete = res; });
     notify();
 
-    // Update in Firestore
-    if (getActiveBackend() === 'firebase' && firestoreDb) {
-      firestoreDb.collection(FIRESTORE_COL_VISITS).doc(`visit_${visitId}`).update({
-        amountPaid: fullAmount,
+    // Update in Firestore (SDK + REST fallback)
+    const docId = `visit_${visitId}`;
+    if (firestoreDb) {
+      firestoreDb.collection(FIRESTORE_COL_VISITS).doc(docId).update({
+        amountPaid: newTotalPaid,
         paymentType: paymentMethod,
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-      }).then(() => markSynced(visitId)).catch(e => console.warn("Firestore payment update queued:", e));
+        payments: paymentsArr,
+        updatedAt: visit.updatedAt
+      }).then(() => markSynced(visitId)).catch(e => {
+        console.warn("Firestore SDK payment update notice, dispatching REST write:", e);
+        dispatchFirestoreRestWrite(docId, visit, visitId);
+      });
+    } else {
+      dispatchFirestoreRestWrite(docId, visit, visitId);
     }
 
     // Update in Google Sheet
     const payload = {
       action: "updatePayment",
       rowNumber: visit.sheetRowIndex,
-      newAmountPaid: fullAmount,
+      newAmountPaid: newTotalPaid,
       newPaymentType: paymentMethod,
       name: visit.name,
       date: visit.date
@@ -896,15 +1062,17 @@ window.PhysioDB = (function() {
     return true;
   }
 
-  // Update next appointment
+  // Update next appointment (with REST fallback & offline sync flag)
   async function updateNextAppt(patientName, nextApptDate) {
     const cleanName = sanitizeName(patientName);
     const patientVisits = inMemoryVisits.filter(v => v.name === cleanName);
     if (patientVisits.length === 0) return false;
 
-    patientVisits.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    patientVisits.sort((a, b) => (parseLocalDate(b.date)?.getTime() || 0) - (parseLocalDate(a.date)?.getTime() || 0));
     const latestVisit = patientVisits[0];
     latestVisit.nextAppt = nextApptDate;
+    latestVisit.updatedAt = new Date().toISOString();
+    latestVisit.synced = false;
 
     const db = await openDatabase();
     const tx = db.transaction(STORE_VISITS, "readwrite");
@@ -912,10 +1080,17 @@ window.PhysioDB = (function() {
     await new Promise(res => { tx.oncomplete = res; });
     notify();
 
-    if (getActiveBackend() === 'firebase' && firestoreDb) {
-      firestoreDb.collection(FIRESTORE_COL_VISITS).doc(`visit_${latestVisit.id}`).update({
-        nextAppt: nextApptDate
-      }).catch(e => console.warn(e));
+    const docId = `visit_${latestVisit.id}`;
+    if (firestoreDb) {
+      firestoreDb.collection(FIRESTORE_COL_VISITS).doc(docId).update({
+        nextAppt: nextApptDate,
+        updatedAt: latestVisit.updatedAt
+      }).then(() => markSynced(latestVisit.id)).catch(e => {
+        console.warn("Firestore SDK nextAppt notice, dispatching REST write:", e);
+        dispatchFirestoreRestWrite(docId, latestVisit, latestVisit.id);
+      });
+    } else {
+      dispatchFirestoreRestWrite(docId, latestVisit, latestVisit.id);
     }
 
     const payload = {
@@ -1067,9 +1242,39 @@ window.PhysioDB = (function() {
   }
 
   function setPatientPhone(patientName, phone) {
+    const cleanName = sanitizeName(patientName);
+    const cleanPhone = (phone || "").trim();
     const phones = getPatientPhones();
-    phones[sanitizeName(patientName)] = phone.trim();
+    phones[cleanName] = cleanPhone;
     localStorage.setItem(PhysioConfig.STORAGE_KEYS.CUSTOM_PHONE_MAP, JSON.stringify(phones));
+
+    // Sync patient phone to GP_PT_patients across devices (SDK + REST fallback)
+    if (cleanName && cleanPhone && navigator.onLine) {
+      const docId = `pat_${encodeURIComponent(cleanName).replace(/%/g, '_')}`;
+      const updatedAt = new Date().toISOString();
+      if (firestoreDb) {
+        firestoreDb.collection(FIRESTORE_COL_PATIENTS).doc(docId).set({
+          name: cleanName,
+          phone: cleanPhone,
+          updatedAt
+        }, { merge: true }).catch(() => {});
+      }
+      const cfg = getFirebaseConfig();
+      if (cfg && cfg.projectId) {
+        const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/${FIRESTORE_COL_PATIENTS}/${docId}?updateMask.fieldPaths=name&updateMask.fieldPaths=phone&updateMask.fieldPaths=updatedAt`;
+        fetch(url, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fields: {
+              name: { stringValue: cleanName },
+              phone: { stringValue: cleanPhone },
+              updatedAt: { stringValue: updatedAt }
+            }
+          })
+        }).catch(() => {});
+      }
+    }
   }
 
   function exportJSONBackup() {
@@ -1114,6 +1319,9 @@ window.PhysioDB = (function() {
     syncOfflineQueue,
     subscribe,
     sanitizeName,
+    escapeHTML,
+    parseLocalDate,
+    getLocalTodayISO,
     getPatientPhones,
     setPatientPhone,
     exportJSONBackup,

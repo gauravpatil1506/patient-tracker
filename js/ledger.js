@@ -8,6 +8,8 @@ window.PhysioLedger = (function() {
   let currentView = 'pending'; // 'pending' | 'received'
   let currentFilter = '';
   let olderLoadedCount = 0;
+  let recentExtraCount = 0;
+  let recentSearchQuery = '';
   let deleteMode = false;
   let cachedPendingListForWA = [];
 
@@ -230,7 +232,11 @@ window.PhysioLedger = (function() {
 
   // 1-Tap Settle Payment from Tab 3
   async function settlePayment(visitId, paymentMethod, fullAmount) {
-    const ok = confirm(`Mark this session as PAID in full (₹${fullAmount}) via ${paymentMethod}?`);
+    const ok = await PhysioApp.showConfirm(
+      `Mark this session as PAID in full (₹${Number(fullAmount).toLocaleString('en-IN')}) via ${paymentMethod}?`,
+      'Settle Session Payment',
+      { confirmText: `Mark Paid (${paymentMethod})` }
+    );
     if (!ok) return;
 
     try {
@@ -254,18 +260,33 @@ window.PhysioLedger = (function() {
     PhysioPayments.sendWhatsAppInvoice(filterName, cachedPendingListForWA, phone);
   }
 
-  // Render Upcoming Appointments & Last 5 Sessions (Tab 2)
+  function handleRecentSearch(query) {
+    recentSearchQuery = (query || '').trim().toLowerCase();
+    recentExtraCount = 0;
+    renderUpcomingAndRecent();
+  }
+
+  function loadMoreRecent() {
+    recentExtraCount += 15;
+    renderUpcomingAndRecent();
+  }
+
+  // Render Upcoming Appointments & Recent Sessions (Tab 2)
   function renderUpcomingAndRecent() {
     const visits = PhysioDB.getVisits();
     const upcomingDiv = document.getElementById('upcomingList');
     const recentDiv = document.getElementById('recentList');
     if (!upcomingDiv || !recentDiv) return;
 
-    // Upcoming Appointments calculation
+    const esc = PhysioDB.escapeHTML;
+
+    // Upcoming Appointments calculation (timezone-safe local date comparison)
     const latestMap = new Map();
     visits.forEach(v => {
       const existing = latestMap.get(v.name);
-      if (!existing || new Date(v.date) > new Date(existing.date)) {
+      const vTime = PhysioDB.parseLocalDate(v.date)?.getTime() || 0;
+      const eTime = existing ? (PhysioDB.parseLocalDate(existing.date)?.getTime() || 0) : -1;
+      if (!existing || vTime > eTime) {
         latestMap.set(v.name, v);
       }
     });
@@ -276,8 +297,8 @@ window.PhysioLedger = (function() {
     let upcoming = [];
     latestMap.forEach(v => {
       if (v.nextAppt) {
-        const apptDate = new Date(v.nextAppt);
-        if (!isNaN(apptDate) && apptDate >= today) {
+        const apptDate = PhysioDB.parseLocalDate(v.nextAppt);
+        if (apptDate && apptDate >= today) {
           upcoming.push({ name: v.name, date: apptDate, visit: v });
         }
       }
@@ -304,8 +325,8 @@ window.PhysioLedger = (function() {
         <div class="card upcoming-item-card">
           <!-- Row 1: Patient Name & WhatsApp Action Badge (Exact same height as Recent Sessions .badge) -->
           <div class="card-row-head">
-            <h4 class="card-item-title">${item.name}</h4>
-            <button class="upcoming-wa-badge" onclick="PhysioPayments.sendAppointmentReminder('${item.name.replace(/'/g, "\\'")}', '${dateStr}', '${phone || ''}')" title="Send WhatsApp Appointment Reminder">
+            <h4 class="card-item-title">${esc(item.name)}</h4>
+            <button class="upcoming-wa-badge" onclick="PhysioPayments.sendAppointmentReminder('${esc(item.name).replace(/'/g, "\\'")}', '${esc(dateStr)}', '${esc(phone || '')}')" title="Send WhatsApp Appointment Reminder">
               ${PhysioPayments.getWhatsAppIconSVG(13)}
               <span>Remind</span>
             </button>
@@ -313,14 +334,14 @@ window.PhysioLedger = (function() {
 
           <!-- Row 2: Session Type on its own dedicated full-width line -->
           <div class="card-row-therapy">
-            <span class="therapy-pill">🩺 ${item.visit.sessionType || "Physiotherapy Session"}</span>
+            <span class="therapy-pill">🩺 ${esc(item.visit.sessionType || "Physiotherapy Session")}</span>
           </div>
 
           <!-- Row 3: Meta info with | separators -->
           <div class="card-row-meta">
-            <span class="meta-item-highlight">📅 ${dateStr}</span>
+            <span class="meta-item-highlight">📅 ${esc(dateStr)}</span>
             <span class="meta-sep">|</span>
-            <span class="meta-item">📍 ${item.visit.location || "Clinic"}</span>
+            <span class="meta-item">📍 ${esc(item.visit.location || "Clinic")}</span>
             <span class="meta-sep">|</span>
             <span class="meta-item" style="color:var(--primary); font-weight:600;">⏳ Scheduled</span>
           </div>
@@ -329,21 +350,39 @@ window.PhysioLedger = (function() {
       upcomingDiv.innerHTML = upHtml;
     }
 
-    // Top 10 Recent Sessions (Tab 2) - Multi-criteria reverse chronological sort (Date -> ID -> Timestamp)
+    // Recent Sessions (Tab 2) - Reverse chronological sort + Search + Pagination
     const sortedVisits = [...visits].sort((a, b) => {
-      const da = new Date(a.date).getTime() || 0;
-      const db = new Date(b.date).getTime() || 0;
+      const da = PhysioDB.parseLocalDate(a.date)?.getTime() || 0;
+      const db = PhysioDB.parseLocalDate(b.date)?.getTime() || 0;
       if (db !== da) return db - da;
       if ((b.id || 0) !== (a.id || 0)) return (b.id || 0) - (a.id || 0);
       return (new Date(b.timestamp).getTime() || 0) - (new Date(a.timestamp).getTime() || 0);
     });
-    const top10 = sortedVisits.slice(0, 10);
+
+    const filteredVisits = recentSearchQuery
+      ? sortedVisits.filter(v =>
+          (v.name || '').toLowerCase().includes(recentSearchQuery) ||
+          (v.sessionType || '').toLowerCase().includes(recentSearchQuery) ||
+          (v.location || '').toLowerCase().includes(recentSearchQuery) ||
+          (v.date || '').toLowerCase().includes(recentSearchQuery)
+        )
+      : sortedVisits;
+
+    const recentLimit = 10 + recentExtraCount;
+    const visibleRecent = filteredVisits.slice(0, recentLimit);
 
     let recentHTML = '';
 
-    top10.forEach(v => {
-      const d = v.date ? new Date(v.date) : null;
-      const dateStr = d && !isNaN(d) ? d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : "No Date";
+    if (visibleRecent.length === 0) {
+      recentHTML = `
+      <div class="card" style="text-align:center; padding:24px;">
+        <p style="color:var(--text-muted); margin:0; font-size:13.5px;">No matching sessions found.</p>
+      </div>`;
+    }
+
+    visibleRecent.forEach(v => {
+      const d = PhysioDB.parseLocalDate(v.date);
+      const dateStr = d ? d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : "No Date";
       const compactTime = formatCompactTime(v.fromTime);
       const timeDisplay = compactTime ? `, ${compactTime}` : '';
       const fee = parseFloat(v.totalFee) || 0;
@@ -354,7 +393,7 @@ window.PhysioLedger = (function() {
       <div class="card session-item-card">
         <!-- Row 1: Patient Name & Payment Status Badge or Edit/Delete Cluster -->
         <div class="card-row-head">
-          <h4 class="card-item-title">${v.name}</h4>
+          <h4 class="card-item-title">${esc(v.name)}</h4>
           <div class="card-head-actions">
             ${!deleteMode ? `
               <span class="badge ${isPaid ? 'badge-success' : 'badge-danger'}">
@@ -362,10 +401,10 @@ window.PhysioLedger = (function() {
               </span>
             ` : `
               <div class="card-action-cluster">
-                <button type="button" class="btn-card-action btn-card-edit" onclick="PhysioClinical.startEditVisit(${v.id})" title="Edit Session">
+                <button type="button" class="btn-card-action btn-card-edit" onclick="PhysioClinical.startEditVisit(${Number(v.id)})" title="Edit Session">
                   ✏️
                 </button>
-                <button type="button" class="btn-card-action btn-card-delete" onclick="PhysioLedger.handleDeleteVisit(${v.id})" title="Delete Session">
+                <button type="button" class="btn-card-action btn-card-delete" onclick="PhysioLedger.handleDeleteVisit(${Number(v.id)})" title="Delete Session">
                   🗑️
                 </button>
               </div>
@@ -375,19 +414,28 @@ window.PhysioLedger = (function() {
 
         <!-- Row 2: Therapy / Session Type (Full width, can have short or long words, never breaks other rows!) -->
         <div class="card-row-therapy">
-          <span class="therapy-pill">🩺 ${v.sessionType || "Regular Session"}</span>
+          <span class="therapy-pill">🩺 ${esc(v.sessionType || "Regular Session")}</span>
         </div>
 
         <!-- Row 3: Meta details with clean | separators, date, compact From Time, and tabular alignment -->
         <div class="card-row-meta">
-          <span class="meta-item">📅 ${dateStr}${timeDisplay}</span>
+          <span class="meta-item">📅 ${esc(dateStr)}${esc(timeDisplay)}</span>
           <span class="meta-sep">|</span>
-          <span class="meta-item">📍 ${v.location || "Clinic"}</span>
+          <span class="meta-item">📍 ${esc(v.location || "Clinic")}</span>
           <span class="meta-sep">|</span>
           <span class="meta-item">💰 Fee: ₹${fee.toLocaleString('en-IN')}</span>
         </div>
       </div>`;
     });
+
+    if (filteredVisits.length > recentLimit) {
+      recentHTML += `
+      <div style="text-align: center; margin: 14px 0 6px;">
+        <button type="button" class="btn-main btn-secondary" style="width: auto; margin: 0 auto; padding: 9px 20px; font-size: 13px;" onclick="PhysioLedger.loadMoreRecent()">
+          Load Older Sessions (${filteredVisits.length - recentLimit} more)
+        </button>
+      </div>`;
+    }
 
     recentDiv.innerHTML = recentHTML;
   }
@@ -408,7 +456,11 @@ window.PhysioLedger = (function() {
   }
 
   async function handleDeleteVisit(visitId) {
-    const ok = confirm("Permanently delete this session record? This action synchronizes to the cloud.");
+    const ok = await PhysioApp.showConfirm(
+      "Permanently delete this session record? This action synchronizes to the cloud.",
+      "Delete Session Record",
+      { confirmText: "Delete", danger: true }
+    );
     if (!ok) return;
 
     try {
@@ -427,6 +479,8 @@ window.PhysioLedger = (function() {
     settlePayment,
     dispatchWhatsAppReminder,
     renderUpcomingAndRecent,
+    handleRecentSearch,
+    loadMoreRecent,
     toggleDeleteMode,
     handleDeleteVisit,
     formatCompactTime,

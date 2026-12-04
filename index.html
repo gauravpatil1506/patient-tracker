@@ -15,8 +15,8 @@
   <link rel="icon" type="image/svg+xml" href="assets/icons/icon.svg">
 
   <!-- Core Stylesheets -->
-  <link rel="stylesheet" href="css/design-system.css?v=21">
-  <link rel="stylesheet" href="css/app.css?v=21">
+  <link rel="stylesheet" href="css/design-system.css?v=22">
+  <link rel="stylesheet" href="css/app.css?v=22">
 
   <!-- Self-Hosted High Performance Vendor Libraries (Zero External CDN Latency) -->
   <script src="vendor/chart.min.js"></script>
@@ -155,7 +155,7 @@
           <div class="grid-2">
             <div class="form-group">
               <label class="field-label">Date *</label>
-              <input type="date" id="date" required>
+              <input type="date" id="date" required oninput="PhysioClinical.checkTimeConflict()">
             </div>
             <div class="form-group">
               <label class="field-label">Location *</label>
@@ -171,9 +171,10 @@
             </div>
             <div class="form-group">
               <label class="field-label">To Time</label>
-              <input type="time" id="toTime">
+              <input type="time" id="toTime" oninput="PhysioClinical.checkTimeConflict()">
             </div>
           </div>
+          <div id="timeConflictBanner" class="time-conflict-banner" style="display: none;"></div>
 
           <!-- Row 4: Session Type & Next Visit -->
           <div class="grid-2">
@@ -293,9 +294,12 @@
 
       <div class="section-header" style="display:flex; justify-content:space-between; align-items:center;">
         <h3 class="section-title" style="margin:0;">Recent Sessions</h3>
-        <button id="btnEditRecent" onclick="PhysioLedger.toggleDeleteMode()" class="btn-subtle-action" title="Toggle Delete Mode">
+        <button id="btnEditRecent" onclick="PhysioLedger.toggleDeleteMode()" class="btn-subtle-action" title="Toggle Edit & Delete Mode">
           ✏️ Edit
         </button>
+      </div>
+      <div class="recent-search-wrap">
+        <input type="search" id="recentSearchInput" class="recent-search-input" placeholder="🔍 Search patient, therapy, or location..." oninput="PhysioLedger.handleRecentSearch(this.value)" autocomplete="off">
       </div>
       <div id="recentList"></div>
     </main>
@@ -448,6 +452,36 @@
       <div class="chart-wrapper">
         <canvas id="cashflowChart"></canvas>
       </div>
+
+      <!-- Time & Retention Intelligence Cards -->
+      <div class="card utilization-card" id="utilizationSummaryCard">
+        <div class="recovery-card-header" style="margin-bottom: 8px;">
+          <span class="recovery-title">⏱️ Clinical Time & Peak Slot</span>
+          <span class="geo-badge" id="peakHourBadge">—</span>
+        </div>
+        <div class="geo-summary-strip" style="margin-bottom: 0;">
+          <div class="geo-stat-box">
+            <span class="geo-stat-lbl">Documented Hrs</span>
+            <strong class="geo-stat-val" id="totalClinicalHours">0 hrs</strong>
+          </div>
+          <div class="geo-stat-box">
+            <span class="geo-stat-lbl">Avg Duration</span>
+            <strong class="geo-stat-val" id="avgSessionDuration">60 min</strong>
+          </div>
+          <div class="geo-stat-box">
+            <span class="geo-stat-lbl">Rev / Hour</span>
+            <strong class="geo-stat-val" id="revPerHour">₹0</strong>
+          </div>
+        </div>
+      </div>
+
+      <details class="card retention-accordion" id="retentionAlertCard" style="padding: 12px 14px;">
+        <summary class="geo-accordion-summary">
+          <span>🔔 Follow-Up Needed (<span id="inactivePatientCount">0</span> Inactive &gt;21d)</span>
+          <span class="summary-arrow">▾</span>
+        </summary>
+        <div id="inactivePatientsList" style="margin-top: 10px;"></div>
+      </details>
 
       <!-- Patient Outreach & Practice Referral (WhatsApp Broadcaster) -->
       <div class="card outreach-card">
@@ -666,14 +700,29 @@
 
   </div>
 
+  <!-- Reusable In-App Confirmation / Prompt Dialog Modal -->
+  <div id="appDialogModal" class="modal-overlay" onclick="PhysioApp.closeAppDialog(null)">
+    <div class="modal-card app-dialog-card" onclick="event.stopPropagation()">
+      <h3 id="appDialogTitle" class="app-dialog-title">Confirm</h3>
+      <p id="appDialogMessage" class="app-dialog-message"></p>
+      <div id="appDialogInputWrap" style="display:none; margin-bottom: 14px;">
+        <input type="text" id="appDialogInput" class="app-dialog-input" autocomplete="off">
+      </div>
+      <div class="app-dialog-actions">
+        <button type="button" id="appDialogCancelBtn" class="btn-main btn-secondary" style="margin:0; padding:11px;" onclick="PhysioApp.closeAppDialog(null)">Cancel</button>
+        <button type="button" id="appDialogConfirmBtn" class="btn-main" style="margin:0; padding:11px;" onclick="PhysioApp.confirmAppDialog()">Confirm</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Application Modules -->
-  <script src="js/config.js?v=21"></script>
-  <script src="js/auth.js?v=21"></script>
-  <script src="js/db.js?v=21"></script>
-  <script src="js/payments.js?v=21"></script>
-  <script src="js/clinical.js?v=21"></script>
-  <script src="js/ledger.js?v=21"></script>
-  <script src="js/analytics.js?v=21"></script>
-  <script src="js/app.js?v=21"></script>
+  <script src="js/config.js?v=22"></script>
+  <script src="js/auth.js?v=22"></script>
+  <script src="js/db.js?v=22"></script>
+  <script src="js/payments.js?v=22"></script>
+  <script src="js/clinical.js?v=22"></script>
+  <script src="js/ledger.js?v=22"></script>
+  <script src="js/analytics.js?v=22"></script>
+  <script src="js/app.js?v=22"></script>
 </body>
 </html>

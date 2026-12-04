@@ -3,7 +3,7 @@
  * Network-First for core app files (guarantees instant updates) with Cache Fallback for 100% offline support
  */
 
-const CACHE_NAME = 'physio-tracker-v21';
+const CACHE_NAME = 'physio-tracker-v22';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -48,6 +48,17 @@ self.addEventListener('fetch', event => {
   const req = event.request;
   
   if (req.method !== 'GET') {
+    return;
+  }
+
+  // Never cache live Cloud API calls (Firestore REST, Google Apps Script)
+  const url = req.url || '';
+  if (
+    url.includes('firestore.googleapis.com') ||
+    url.includes('script.google.com') ||
+    url.includes('script.googleusercontent.com') ||
+    url.includes('firebaseio.com')
+  ) {
     return;
   }
 
