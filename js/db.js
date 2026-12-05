@@ -210,11 +210,19 @@ window.PhysioDB = (function() {
     }
   }
 
+  async function getCloudAuthHeaders() {
+    if (window.PhysioAuth && typeof window.PhysioAuth.getAuthHeaders === 'function') {
+      return await window.PhysioAuth.getAuthHeaders();
+    }
+    return {};
+  }
+
   // Direct High-Speed Firestore REST API Client (Works on any network / browser, immune to WebChannel drops)
   async function fetchVisitsFromFirestoreREST() {
     const cfg = getFirebaseConfig();
     if (!cfg || !cfg.projectId) return null;
     const baseUrl = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/${FIRESTORE_COL_VISITS}?pageSize=300`;
+    const authHeaders = await getCloudAuthHeaders();
     
     let allDocs = [];
     let pageToken = null;
@@ -222,7 +230,7 @@ window.PhysioDB = (function() {
 
     do {
       const url = pageToken ? `${baseUrl}&pageToken=${pageToken}` : baseUrl;
-      const res = await fetch(url, { cache: 'no-store' });
+      const res = await fetch(url, { cache: 'no-store', headers: authHeaders });
       if (!res.ok) {
         throw new Error(`Firestore REST HTTP error ${res.status}`);
       }
@@ -452,7 +460,8 @@ window.PhysioDB = (function() {
       const cfg = getFirebaseConfig();
       if (!cfg || !cfg.projectId) return;
       const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/${FIRESTORE_COL_PATIENTS}?pageSize=300`;
-      const res = await fetch(url, { cache: 'no-store' });
+      const authHeaders = await getCloudAuthHeaders();
+      const res = await fetch(url, { cache: 'no-store', headers: authHeaders });
       if (!res.ok) return;
       const data = await res.json();
       if (!data || !Array.isArray(data.documents)) return;
@@ -559,9 +568,10 @@ window.PhysioDB = (function() {
         const fv = toFirestoreValue(v);
         if (fv) fields[k] = fv;
       }
+      const authHeaders = await getCloudAuthHeaders();
       const res = await fetch(url, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ fields })
       });
       if (res.ok) {
@@ -581,7 +591,8 @@ window.PhysioDB = (function() {
       const cfg = getFirebaseConfig();
       if (!cfg || !cfg.projectId) return;
       const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/${FIRESTORE_COL_VISITS}/${docId}`;
-      await fetch(url, { method: 'DELETE' });
+      const authHeaders = await getCloudAuthHeaders();
+      await fetch(url, { method: 'DELETE', headers: authHeaders });
     } catch (e) {
       console.warn("Firestore REST delete notice:", e);
     }
@@ -701,43 +712,6 @@ window.PhysioDB = (function() {
         console.warn("Boot cloud sync notice (operating from local cache):", e);
       }
     } else if (existingCount === 0) {
-      let rawRows = null;
-      try {
-        const cached = localStorage.getItem('clinicData');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 1) {
-            rawRows = parsed;
-          }
-        }
-      } catch (e) {}
-
-      if (!rawRows) {
-        try {
-          const res = await fetch(PhysioConfig.SEED_DATA_URL);
-          if (res.ok) {
-            rawRows = await res.json();
-          }
-        } catch (e) {
-          console.warn("Could not fetch seed-data.json:", e);
-        }
-      }
-
-      if (rawRows && Array.isArray(rawRows)) {
-        const db = await openDatabase();
-        const tx = db.transaction(STORE_VISITS, "readwrite");
-        const store = tx.objectStore(STORE_VISITS);
-
-        for (let i = 1; i < rawRows.length; i++) {
-          const parsed = parseSheetRow(rawRows[i], i + 1);
-          if (parsed) {
-            store.add(parsed);
-          }
-        }
-
-        await new Promise(res => { tx.oncomplete = res; });
-      }
-
       inMemoryVisits = await getAllVisits();
     }
 
@@ -1259,20 +1233,21 @@ window.PhysioDB = (function() {
           updatedAt
         }, { merge: true }).catch(() => {});
       }
-      const cfg = getFirebaseConfig();
       if (cfg && cfg.projectId) {
         const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/${FIRESTORE_COL_PATIENTS}/${docId}?updateMask.fieldPaths=name&updateMask.fieldPaths=phone&updateMask.fieldPaths=updatedAt`;
-        fetch(url, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fields: {
-              name: { stringValue: cleanName },
-              phone: { stringValue: cleanPhone },
-              updatedAt: { stringValue: updatedAt }
-            }
-          })
-        }).catch(() => {});
+        getCloudAuthHeaders().then(authHeaders => {
+          fetch(url, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({
+              fields: {
+                name: { stringValue: cleanName },
+                phone: { stringValue: cleanPhone },
+                updatedAt: { stringValue: updatedAt }
+              }
+            })
+          }).catch(() => {});
+        });
       }
     }
   }

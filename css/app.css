@@ -2441,6 +2441,11 @@ body.dark-mode .time-conflict-banner {
 }
 
 /* Clean Print / PDF Invoice Mode */
+.cloud-login-box {
+  width: 100%;
+  margin-top: 8px;
+}
+
 @media print {
   body {
     background: #ffffff !important;

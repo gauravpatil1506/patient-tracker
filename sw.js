@@ -3,7 +3,7 @@
  * Network-First for core app files (guarantees instant updates) with Cache Fallback for 100% offline support
  */
 
-const CACHE_NAME = 'physio-tracker-v24';
+const CACHE_NAME = 'physio-tracker-v25';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -22,8 +22,7 @@ const CORE_ASSETS = [
   './js/ledger.js',
   './js/payments.js',
   './js/analytics.js',
-  './js/app.js',
-  './data/seed-data.json'
+  './js/app.js'
 ];
 
 self.addEventListener('install', event => {

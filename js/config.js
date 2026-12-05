@@ -7,13 +7,9 @@ window.PhysioConfig = {
   CLINIC_PHONE: "8108245286",
   CLINIC_UPI_ID: "dranjalivish@axl",
   CLINIC_PAYEE_NAME: "Anjali Vishwakarma",
-  DEFAULT_PIN: "2506",
   
   // Google Apps Script Live Web App Endpoint (Directly bound to "Physio Tracker" Google Sheet)
   WEB_APP_URL: "https://script.google.com/macros/s/AKfycbwJbROFtopSIyAz5J5YsnFav1R8c_9dLx6FSmOQARAywEZMOSW6M4Rc5boAE_lPrJti/exec",
-
-  // Local Seed Data Path (guarantees 0-latency instant bootstrap of 288 historical records)
-  SEED_DATA_URL: "./data/seed-data.json",
 
   // Active Firebase Configuration (Live Spark Free-Tier Project)
   FIREBASE_CONFIG: {
@@ -55,6 +51,7 @@ window.PhysioConfig = {
     CURRENT_NAME: "physio_current_name",
     CURRENT_ROLE: "physio_current_role",
     SECURE_PIN: "physio_secure_pin",
+    PIN_HASH: "physio_secure_pin_hash",
     LOGIN_TIME: "physio_login_time"
   }
 };

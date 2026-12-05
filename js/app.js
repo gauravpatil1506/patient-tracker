@@ -28,12 +28,10 @@ window.PhysioApp = (function() {
       return;
     }
 
-    // Check Authentication Session
+    // Check Authentication Session (PIN-only UX with salted SHA-256 verification)
     const session = PhysioAuth.checkSession();
     if (!session) {
-      showAuthScreen();
-      // Silently pre-warm database in background for instant readiness once unlocked
-      PhysioDB.init().then(visits => updateGlobalPatientsList(visits)).catch(() => {});
+      await showAuthScreen();
       return;
     }
 
@@ -108,14 +106,24 @@ window.PhysioApp = (function() {
   /* -------------------------------------------------------------------------
    * Security & Quick 4-Digit PIN Authentication Handlers
    * ------------------------------------------------------------------------- */
-  function showAuthScreen() {
+  async function showAuthScreen() {
     const authSec = document.getElementById('authSection');
     const doctorView = document.getElementById('doctorAppView');
+    const pinBox = document.getElementById('pinAuthBox');
     if (doctorView) doctorView.style.display = 'none';
     if (authSec) authSec.style.display = 'flex';
+    if (pinBox) pinBox.style.display = 'block';
 
     resetPinDisplay();
-    updateAuthUI('Dr. Anjali Vishwakarma', 'Enter your 4-digit PIN to unlock', '🔒 Clinic Security Lock');
+    let hasPin = true;
+    try {
+      hasPin = await PhysioAuth.hasConfiguredPin();
+    } catch (e) {}
+    if (!hasPin) {
+      updateAuthUI('Dr. Anjali Vishwakarma', 'Create a new 4-digit Quick PIN', '🔐 First-Time PIN Setup');
+    } else {
+      updateAuthUI('Dr. Anjali Vishwakarma', 'Enter your 4-digit PIN to unlock', '🔒 Clinic Security Lock');
+    }
     focusPinInput();
   }
 
@@ -128,13 +136,15 @@ window.PhysioApp = (function() {
     if (badgeEl && badge) badgeEl.innerText = badge;
   }
 
-  function resetPinDisplay() {
+  function resetPinDisplay(clearMsg = true) {
     currentPinStr = '';
     const pinInput = document.getElementById('loginPin');
     if (pinInput) pinInput.value = '';
     updateDotsUI();
-    const msg = document.getElementById('authMsg');
-    if (msg) msg.innerText = '';
+    if (clearMsg) {
+      const msg = document.getElementById('authMsg');
+      if (msg) msg.innerText = '';
+    }
   }
 
   function updateDotsUI() {
@@ -211,7 +221,7 @@ window.PhysioApp = (function() {
         msg.innerText = `Too many incorrect attempts. Please wait ${remainingSec}s.`;
         msg.style.color = 'var(--danger)';
       }
-      resetPinDisplay();
+      resetPinDisplay(false);
       return;
     }
 
@@ -248,7 +258,7 @@ window.PhysioApp = (function() {
           msg.style.color = 'var(--danger)';
         }
       }
-      resetPinDisplay();
+      resetPinDisplay(false);
     }
   }
 
@@ -352,10 +362,12 @@ window.PhysioApp = (function() {
     }
   }
 
-  // Keyboard shortcut listener for desktop / laptop entry
+  // Keyboard shortcut listener for desktop / laptop PIN entry (only when PIN keypad is active)
   window.addEventListener('keydown', (e) => {
     const authSec = document.getElementById('authSection');
+    const pinBox = document.getElementById('pinAuthBox');
     if (!authSec || authSec.style.display === 'none') return;
+    if (!pinBox || pinBox.style.display === 'none') return;
 
     if (e.key >= '0' && e.key <= '9') {
       handleKeypadPress(e.key);

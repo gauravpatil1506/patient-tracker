@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Physio Clinic - Automated Security & Functional Test Suite</title>
+</head>
+<body>
+  <pre id="testResults">RUNNING...</pre>
+
+  <!-- Minimal DOM stubs for clinical/ledger unit tests -->
+  <div style="display:none;">
+    <input id="fromTime" type="time">
+    <input id="toTime" type="time">
+    <input id="date" type="date">
+    <div id="timeConflictBanner"></div>
+  </div>
+
+  <script>
+    // Isolate test suite from live Firestore & Google Apps Script networks
+    window.fetch = async (url) => {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'success', fields: {} })
+      };
+    };
+  </script>
+  <script src="../js/config.js"></script>
+  <script src="../js/auth.js"></script>
+  <script src="../js/db.js"></script>
+  <script src="../js/payments.js"></script>
+  <script src="../js/clinical.js"></script>
+  <script src="../js/ledger.js"></script>
+
+  <script>
+    (async function runAllTests() {
+      const results = [];
+      let passed = 0;
+      let failed = 0;
+
+      function assert(name, condition, detail = '') {
+        if (condition) {
+          passed++;
+          results.push(`PASS: ${name}`);
+        } else {
+          failed++;
+          results.push(`FAIL: ${name}${detail ? ' -> ' + detail : ''}`);
+        }
+      }
+
+      try {
+        localStorage.clear();
+
+        // 1. Security: No hardcoded DEFAULT_PIN
+        assert('SEC-01: No hardcoded DEFAULT_PIN in PhysioConfig', PhysioConfig.DEFAULT_PIN === undefined);
+
+        // 2. Security: Salted SHA-256 PIN hashing
+        const h1 = await PhysioAuth.hashPin('2580');
+        const h2 = await PhysioAuth.hashPin('2580');
+        const h3 = await PhysioAuth.hashPin('2581');
+        assert('SEC-02: hashPin produces 64-char SHA-256 hex', /^[0-9a-f]{64}$/.test(h1), h1);
+        assert('SEC-03: hashPin is deterministic & collision-free', h1 === h2 && h1 !== h3);
+
+        // 3. Security: setupPin stores hash only, never plaintext
+        await PhysioAuth.setupPin('2580');
+        assert(
+          'SEC-04: setupPin stores pinHash & deletes plaintext key',
+          localStorage.getItem(PhysioConfig.STORAGE_KEYS.PIN_HASH) === h1 &&
+          localStorage.getItem(PhysioConfig.STORAGE_KEYS.SECURE_PIN) === null
+        );
+
+        // 4. Security: login rejects wrong PIN and accepts right PIN
+        let wrongRejected = false;
+        try {
+          await PhysioAuth.login('9999');
+        } catch (e) {
+          wrongRejected = /Incorrect PIN/i.test(e.message);
+        }
+        assert('SEC-05: login rejects wrong PIN', wrongRejected);
+
+        const okSession = await PhysioAuth.login('2580');
+        assert('SEC-06: login accepts valid PIN', okSession && okSession.role === 'Doctor');
+
+        // 5. Security: changePin updates hash and invalidates old PIN
+        await PhysioAuth.changePin('2580', '1357');
+        let oldPinRejected = false;
+        try {
+          await PhysioAuth.login('2580');
+        } catch (e) {
+          oldPinRejected = true;
+        }
+        const newPinOk = await PhysioAuth.login('1357');
+        assert('SEC-07: changePin invalidates old PIN & accepts new PIN', oldPinRejected && !!newPinOk);
+
+        // 6. Security: XSS escapeHTML
+        const escaped = PhysioDB.escapeHTML('<script>alert("x")<\/script>\'&');
+        assert(
+          'SEC-08: escapeHTML neutralizes XSS characters',
+          escaped === '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;&#39;&amp;',
+          escaped
+        );
+
+        // 7. DB: Collision-proof IDs + initial split payment + in-place update + split settlement
+        const v1 = await PhysioDB.addVisit({
+          date: '2026-12-05',
+          name: 'test patient',
+          location: 'Borivali',
+          fromTime: '10:00',
+          toTime: '11:00',
+          sessionType: 'Manual',
+          totalFee: 1500,
+          amountPaid: 500,
+          paymentType: 'Cash',
+          notes: 'Initial <script>note<\/script>'
+        });
+        assert('DB-01: Collision-proof numeric ID (> 1e12)', typeof v1.id === 'number' && v1.id > 1e12, String(v1.id));
+        assert('DB-02: Name sanitized & initial payment recorded', v1.name === 'Test Patient' && v1.payments.length === 1 && v1.payments[0].amount === 500);
+
+        const countBefore = PhysioDB.getVisits().length;
+        const v1Updated = await PhysioDB.updateVisit(v1.id, {
+          fromTime: '14:00',
+          toTime: '15:00',
+          notes: 'Updated note'
+        });
+        const countAfter = PhysioDB.getVisits().length;
+        assert('DB-03: updateVisit updates in-place with zero duplicates', countBefore === countAfter && v1Updated.fromTime === '14:00' && v1Updated.notes === 'Updated note');
+
+        await PhysioDB.updatePayment(v1.id, 'Online', 1500);
+        const v1Settled = PhysioDB.getVisitById(v1.id);
+        assert(
+          'DB-04: updatePayment preserves Cash 500 & appends Online 1000',
+          v1Settled.payments.length === 2 &&
+          v1Settled.payments[0].mode === 'Cash' && v1Settled.payments[0].amount === 500 &&
+          v1Settled.payments[1].mode === 'Online' && v1Settled.payments[1].amount === 1000
+        );
+
+        // 8. Clinical: Time auto-populate (+1h) & conflict guard
+        document.getElementById('date').value = '2026-12-05';
+        document.getElementById('fromTime').value = '14:30';
+        PhysioClinical.handleFromTimeChange();
+        assert('CLIN-01: handleFromTimeChange auto-populates +1 hour', document.getElementById('toTime').value === '15:30');
+        assert('CLIN-02: checkTimeConflict detects overlapping session', document.getElementById('timeConflictBanner').style.display === 'block');
+
+        document.getElementById('fromTime').value = '16:00';
+        PhysioClinical.handleFromTimeChange();
+        assert('CLIN-03: checkTimeConflict clears when no overlap', document.getElementById('timeConflictBanner').style.display === 'none');
+
+        // 9. Formatting & Date Parsing
+        assert('FMT-01: formatCompactTime 14:00 -> 02 PM', PhysioLedger.formatCompactTime('14:00') === '02 PM');
+        assert('FMT-02: formatCompactTime 09:30 -> 09:30 AM', PhysioLedger.formatCompactTime('09:30') === '09:30 AM');
+        assert('FMT-03: formatCompactTime 00:00 -> 12 AM', PhysioLedger.formatCompactTime('00:00') === '12 AM');
+
+        const localD = PhysioDB.parseLocalDate('2026-12-05');
+        assert('DATE-01: parseLocalDate preserves local Y/M/D', localD.getFullYear() === 2026 && localD.getMonth() === 11 && localD.getDate() === 5);
+
+        // 10. Payments: Invoice Token Round-Trip
+        const tok = PhysioPayments.encodeInvoicePayload('Anjali Test', 1500, [{ d: '05 Dec', a: 1500 }]);
+        const dec = PhysioPayments.decodeInvoicePayload(tok);
+        assert('PAY-01: Invoice token encode/decode round-trip', dec && dec.name === 'Anjali Test' && dec.totalAmount === 1500 && dec.sessions.length === 1);
+
+        // Clean up test record from IndexedDB
+        await PhysioDB.deleteVisit(v1.id);
+        localStorage.clear();
+      } catch (err) {
+        failed++;
+        results.push(`FATAL ERROR: ${err.message}`);
+      }
+
+      results.push(`\nSUMMARY: ${passed} PASSED, ${failed} FAILED`);
+      document.getElementById('testResults').textContent = results.join('\n');
+    })();
+  </script>
+</body>
+</html>
