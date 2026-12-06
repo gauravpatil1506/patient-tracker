@@ -1223,32 +1223,37 @@ window.PhysioDB = (function() {
     localStorage.setItem(PhysioConfig.STORAGE_KEYS.CUSTOM_PHONE_MAP, JSON.stringify(phones));
 
     // Sync patient phone to GP_PT_patients across devices (SDK + REST fallback)
-    if (cleanName && cleanPhone && navigator.onLine) {
-      const docId = `pat_${encodeURIComponent(cleanName).replace(/%/g, '_')}`;
-      const updatedAt = new Date().toISOString();
-      if (firestoreDb) {
-        firestoreDb.collection(FIRESTORE_COL_PATIENTS).doc(docId).set({
-          name: cleanName,
-          phone: cleanPhone,
-          updatedAt
-        }, { merge: true }).catch(() => {});
-      }
-      if (cfg && cfg.projectId) {
-        const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/${FIRESTORE_COL_PATIENTS}/${docId}?updateMask.fieldPaths=name&updateMask.fieldPaths=phone&updateMask.fieldPaths=updatedAt`;
-        getCloudAuthHeaders().then(authHeaders => {
-          fetch(url, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', ...authHeaders },
-            body: JSON.stringify({
-              fields: {
-                name: { stringValue: cleanName },
-                phone: { stringValue: cleanPhone },
-                updatedAt: { stringValue: updatedAt }
-              }
-            })
+    try {
+      if (cleanName && cleanPhone && navigator.onLine) {
+        const docId = `pat_${encodeURIComponent(cleanName).replace(/%/g, '_')}`;
+        const updatedAt = new Date().toISOString();
+        if (firestoreDb) {
+          firestoreDb.collection(FIRESTORE_COL_PATIENTS).doc(docId).set({
+            name: cleanName,
+            phone: cleanPhone,
+            updatedAt
+          }, { merge: true }).catch(() => {});
+        }
+        const cfg = getFirebaseConfig();
+        if (cfg && cfg.projectId) {
+          const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/${FIRESTORE_COL_PATIENTS}/${docId}?updateMask.fieldPaths=name&updateMask.fieldPaths=phone&updateMask.fieldPaths=updatedAt`;
+          getCloudAuthHeaders().then(authHeaders => {
+            fetch(url, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json', ...authHeaders },
+              body: JSON.stringify({
+                fields: {
+                  name: { stringValue: cleanName },
+                  phone: { stringValue: cleanPhone },
+                  updatedAt: { stringValue: updatedAt }
+                }
+              })
+            }).catch(() => {});
           }).catch(() => {});
-        });
+        }
       }
+    } catch (e) {
+      console.warn("Phone cloud sync notice:", e);
     }
   }
 

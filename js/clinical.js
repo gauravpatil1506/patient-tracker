@@ -458,13 +458,13 @@ window.PhysioClinical = (function() {
       notes: document.getElementById('notes').value
     };
 
-    // Save phone number if provided
-    const phoneInput = document.getElementById('patientPhone');
-    if (phoneInput && phoneInput.value.trim()) {
-      PhysioDB.setPatientPhone(rawName, phoneInput.value.trim());
-    }
-
     try {
+      // Save phone number if provided (inside try/finally so submit state can never get stuck)
+      const phoneInput = document.getElementById('patientPhone');
+      if (phoneInput && phoneInput.value.trim()) {
+        PhysioDB.setPatientPhone(rawName, phoneInput.value.trim());
+      }
+
       if (editingVisitId !== null) {
         submitBtn.innerText = "Updating...";
         const targetId = editingVisitId;

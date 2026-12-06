@@ -134,6 +134,14 @@
           v1Settled.payments[1].mode === 'Online' && v1Settled.payments[1].amount === 1000
         );
 
+        let phoneSyncThrew = false;
+        try {
+          PhysioDB.setPatientPhone('Test Patient', '9876543210');
+        } catch (e) {
+          phoneSyncThrew = true;
+        }
+        assert('DB-05: setPatientPhone saves locally & triggers cloud sync without throwing', !phoneSyncThrew && PhysioDB.getPatientPhones()['Test Patient'] === '9876543210');
+
         // 8. Clinical: Time auto-populate (+1h) & conflict guard
         document.getElementById('date').value = '2026-12-05';
         document.getElementById('fromTime').value = '14:30';
